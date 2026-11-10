@@ -19,6 +19,56 @@ function Test-Port([int]$Port) {
     } catch { return $false } finally { $c.Close() }
 }
 
+# Un modelo bajado entero: cada .xml con su .bin no vacio y sin un ovms --pull a medias (la marca <modelo>.lfswip al
+# lado y partes *lfs_part adentro). Que haya un .xml no alcanza: un pull cortado deja completos los archivos chicos y el
+# .bin grande vacio.
+function Test-ModeloCompleto([string]$Dir) {
+    if (-not (Test-Path $Dir) -or (Test-Path "$Dir.lfswip")) { return $false }
+    if (@(Get-ChildItem $Dir -Recurse -File -Filter '*lfs_part' -ErrorAction SilentlyContinue).Count -gt 0) { return $false }
+    $xml = @(Get-ChildItem $Dir -Recurse -File -Filter '*.xml' -ErrorAction SilentlyContinue)
+    if ($xml.Count -eq 0) { return $false }
+    foreach ($x in $xml) {
+        $bin = [IO.Path]::ChangeExtension($x.FullName, '.bin')
+        if (-not (Test-Path $bin) -or (Get-Item $bin).Length -eq 0) { return $false }
+    }
+    return $true
+}
+
+# Deja un modelo de versions.json entero en $ModelsDir: copiado de -ModelsFrom o bajado con ovms --pull (requiere
+# setupvars.ps1 cargado). Un pull cortado lo reanuda OVMS por su marca .lfswip; lo que quedo a medias por otro medio
+# OVMS lo daria por bajado ("Path already exists"), asi que se borra antes.
+function Install-Modelo($Modelo, [string]$ModelsFrom) {
+    $name = $Modelo.id.Split('/')[1]
+    $dest = Join-Path $ModelsDir $name
+    if (Test-ModeloCompleto $dest) {
+        Write-Host "[instalar] Modelo presente: $name"
+        return
+    }
+    $local = $null
+    if ($ModelsFrom) {
+        $local = @((Join-Path $ModelsFrom $name), (Join-Path $ModelsFrom "OpenVINO\$name")) |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
+    if ($local) {
+        Write-Host "[instalar] Copiando $name desde $local"
+        # robocopy soporta rutas de mas de 260 caracteres; la historia .git del modelo no hace falta.
+        & robocopy.exe $local $dest /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "No se pudo copiar $name desde $local (robocopy $LASTEXITCODE)." }
+    } else {
+        if ((Test-Path $dest) -and -not (Test-Path "$dest.lfswip")) {
+            Write-Host "[instalar] $name quedo a medias: se baja de nuevo"
+            Remove-Item $dest -Recurse -Force
+        } elseif (Test-Path $dest) {
+            Write-Host "[instalar] Retomando la descarga cortada de $name"
+        } else {
+            Write-Host "[instalar] Descargando $($Modelo.id)..."
+        }
+        & ovms --pull --source_model $Modelo.id --model_repository_path (Join-Path $Root 'models') --model_name $name @($Modelo.pull)
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $($Modelo.id)." }
+    }
+    if (-not (Test-ModeloCompleto $dest)) { throw "$name quedo incompleto; volve a ejecutar la instalacion para retomarlo." }
+}
+
 # Procesos ovms.exe que no pertenecen a esta instalacion. Con uno vivo no se arranca nada:
 # dos procesos sobre la NPU tumbaron el servidor en las pruebas.
 function Get-ForeignOvms {

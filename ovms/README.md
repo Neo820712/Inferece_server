@@ -47,6 +47,10 @@ Doble clic en `install.bat`. Descarga OVMS (verifica su hash), baja los modelos,
 servables desde `graphs/` y hace un primer arranque que compila las caches. La de la NPU
 tarda unos 4 minutos y se hace una sola vez.
 
+Si la instalacion se corta (red, cierre), volver a ejecutarla la completa: un modelo cuenta como
+bajado solo si cada `.xml` tiene su `.bin` y no quedo un `ovms --pull` a medias; OVMS retoma lo que
+corto y lo que quedo a medias por otro medio se baja de nuevo.
+
 Con los archivos ya descargados (sin red):
 
 ```cmd
