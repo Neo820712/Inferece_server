@@ -32,39 +32,23 @@ if (-not (Test-Path (Join-Path $OvmsDir 'ovms.exe'))) {
     }
     $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
     if ($hash -ne $Versions.ovms.sha256) { throw "El zip de OVMS no coincide con el hash esperado ($hash)." }
+    # Se descomprime aparte y se mueve al final: un corte a mitad no deja un ovms.exe que parezca instalado.
     # El tar de Windows por ruta: con las herramientas Unix de Git en el PATH, tar.exe seria el de GNU,
     # que lee 'C:' como un host remoto.
-    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip -C $Root
+    $aparte = Join-Path $Root 'ovms_descomprimiendo'
+    if (Test-Path $aparte) { Remove-Item $aparte -Recurse -Force }
+    New-Item -ItemType Directory $aparte | Out-Null
+    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip -C $aparte
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo descomprimir OVMS.' }
-    Remove-Item $zip -Force
+    if (Test-Path $OvmsDir) { Remove-Item $OvmsDir -Recurse -Force }
+    Move-Item (Join-Path $aparte 'ovms') $OvmsDir
+    Remove-Item $aparte, $zip -Recurse -Force
 }
 Write-Host "[instalar] OVMS listo en $OvmsDir"
 
 # 2. Modelos
 . (Join-Path $OvmsDir 'setupvars.ps1') | Out-Null
-foreach ($m in $Versions.models) {
-    $name = $m.id.Split('/')[1]
-    $dest = Join-Path $ModelsDir $name
-    if (@(Get-ChildItem $dest -Filter '*.xml' -Recurse -ErrorAction SilentlyContinue).Count -gt 0) {
-        Write-Host "[instalar] Modelo presente: $name"
-        continue
-    }
-    $local = $null
-    if ($ModelsFrom) {
-        $local = @((Join-Path $ModelsFrom $name), (Join-Path $ModelsFrom "OpenVINO\$name")) |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-    }
-    if ($local) {
-        Write-Host "[instalar] Copiando $name desde $local"
-        # robocopy soporta rutas de mas de 260 caracteres; la historia .git del modelo no hace falta.
-        & robocopy.exe $local $dest /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) { throw "No se pudo copiar $name desde $local (robocopy $LASTEXITCODE)." }
-    } else {
-        Write-Host "[instalar] Descargando $($m.id)..."
-        & ovms --pull --source_model $m.id --model_repository_path (Join-Path $Root 'models') --model_name $name @($m.pull)
-        if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $($m.id)." }
-    }
-}
+foreach ($m in $Versions.models) { Install-Modelo $m $ModelsFrom }
 
 # 3. Servables: un grafo por servable, generado desde las plantillas del repo
 $models = $ModelsDir.Replace('\', '/')
