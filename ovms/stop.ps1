@@ -4,7 +4,7 @@
 #   -SinCandado          interno: lo usa modelo.ps1, que ya tiene el candado de la instancia
 # Si la instancia esta ocupada (un cambio de modelo en curso), le pide cancelar con run\cancelar y espera hasta 60 s a
 # que vuelva al modelo anterior y suelte el candado; despues detiene. Si no lo suelta, termina el modelo.ps1 de la marca
-# de cambio (solo si es el de esta instancia), vuelve al anterior y detiene.
+# de cambio (solo si es el de esta instancia) y la descarga que lanzo, vuelve al anterior y detiene.
 param([ValidateSet('main', 'stt', 'tts')][string]$Name, [string]$Instancia, [int]$Puerto, [switch]$SinCandado)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -31,9 +31,15 @@ function Stop-CambioColgado {
     if (-not $duenos.Count) { return $false }
     foreach ($d in $duenos) {
         Write-Host "[ovms] El cambio de modelo (PID $($d.ProcessId)) no solto la instancia en 60 s: se termina y se vuelve al anterior." -ForegroundColor Yellow
-        Get-CimInstance Win32_Process -Filter "ParentProcessId=$($d.ProcessId) AND Name='powershell.exe'" |
-            Where-Object { $_.CommandLine -match '\\(run|stop)\.ps1.*-SinCandado' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue }
+        $hijos = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($d.ProcessId) AND Name='powershell.exe'" |
+            Where-Object { $_.CommandLine -match '\\(run|stop)\.ps1.*-SinCandado' })
+        # La descarga que lanzo Install-Modelo: si queda huerfana, sigue escribiendo en models y otro cambio la pisaria.
+        foreach ($padre in @($d) + $hijos) {
+            Get-CimInstance Win32_Process -Filter "ParentProcessId=$($padre.ProcessId) AND Name='ovms.exe'" |
+                Where-Object { "$($_.CommandLine)" -match '--pull(\s|$)' } |
+                ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F 2>&1 | Out-Null }
+        }
+        $hijos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue }
         Stop-Process -Id $d.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue
     }
     for ($i = 0; $i -lt 10 -and -not (Enter-Candado); $i++) { Start-Sleep -Seconds 1 }

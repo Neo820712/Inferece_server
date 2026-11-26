@@ -246,6 +246,12 @@ function Install-Modelo($Modelo, [string]$ModelsFrom, [scriptblock]$Cancelar) {
         & robocopy.exe $local $dest /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "No se pudo copiar $name desde $local (robocopy $LASTEXITCODE)." }
     } else {
+        # Dos pulls sobre la misma carpeta se pisan: si otro proceso ya baja este modelo, no se toca nada.
+        $repo = Join-Path $Root 'models'
+        $otro = @(Get-CimInstance Win32_Process -Filter "Name='ovms.exe'" | Where-Object {
+            "$($_.CommandLine)" -match "--pull\s.*--source_model\s+$([regex]::Escape($Modelo.id))\s" -and
+            "$($_.CommandLine)".Contains($repo) })
+        if ($otro.Count) { throw "Ya hay una descarga de $($Modelo.id) en curso (ovms.exe PID $($otro.ProcessId -join ', ')); espera a que termine o detenela." }
         if ((Test-Path $dest) -and -not (Test-Path "$dest.lfswip")) {
             Write-Host "[instalar] $name quedo a medias: se baja de nuevo"
             Remove-Item $dest -Recurse -Force
