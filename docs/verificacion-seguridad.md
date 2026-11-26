@@ -1,6 +1,6 @@
 # Verificación de seguridad
 
-Revisado sobre: e34080f
+Revisado sobre: 72f7f9a
 Fecha: 2026-11-26
 
 Alcance: servidor de inferencia local. Etiquetas que aplican: **T** (toda app), **A** (expone una API, solo en
@@ -50,7 +50,7 @@ lanzan y detienen OpenVINO Model Server 2026.4.1) y el servidor Flask anterior (
 | S161-S170 | no aplica | El servidor no arma prompts ni guarda datos: los arma cada cliente, que tiene su propia hoja. |
 | S165 | pendiente | `server.py` no pone tope a `max_tokens` que manda el cliente. Tarea (2026-12-26). OVMS: cada cliente fija su tope. |
 | S168 | cubierto | OVMS bajado con hash SHA-256 comprobado (`versions.json`, `install.ps1`); modelos de la organización OpenVINO en Hugging Face. |
-| S171 | no aplica | El modelo no ejecuta herramientas. Lo más cercano: `stop.ps1` termina un proceso solo si es un powershell cuya línea de comandos corre `\modelo.ps1 -Instancia <esta>` (también relanzado con `-EncodedCommand`, que se decodifica para comprobarlo); rechaza los de otra instancia y cualquier otro proceso (prueba de 6 casos, 2026-11-26). |
+| S171 | no aplica | El modelo no ejecuta herramientas. Lo más cercano: `stop.ps1` termina un proceso solo si es un powershell cuya línea de comandos corre `\modelo.ps1 -Instancia <esta>` (también relanzado con `-EncodedCommand`, que se decodifica para comprobarlo); rechaza los de otra instancia y cualquier otro proceso (prueba de 6 casos, 2026-11-26). También termina el `ovms.exe --pull` hijo de ese `modelo.ps1` (o de sus run/stop `-SinCandado`), y solo ese: con el cambio y su descarga trabados, deja 0 pulls vivos contra 1 huérfano antes del arreglo (2026-11-26). |
 | S181 | cubierto | Versiones fijadas en `requirements.txt` (salvo `numpy>=1.26`) y `versions.json`. |
 | S182 | pendiente | `requirements.txt` sin hashes y `numpy` sin versión exacta. Tarea (2026-12-26). |
 | S183 | cubierto | Sin paquetes nuevos en este cambio. |
