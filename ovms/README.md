@@ -79,6 +79,20 @@ Comprobacion:
 uv run --no-project --with httpx==0.28.1 --python 3.12 smoke.py
 ```
 
+### Instancia propia de una demo
+
+Una demo que no quiere compartir modelo ni ciclo de vida con las otras usa su propia instancia:
+
+```cmd
+run.bat -Detach -Instancia nova -Puerto 8340    main en 8340, stt en 8341
+stop.bat -Instancia nova -Puerto 8340           detiene solo esa instancia
+```
+
+La primera vez la arma desde `graphs/` en `%LOCALAPPDATA%\InferenceServer\instancias\<nombre>\` (configuracion,
+grafos, `run/` y `logs/`). Comparte el binario, los modelos en disco y la cache de compilacion; en memoria, cada
+instancia carga los suyos. `stop.bat` sin `-Instancia` detiene solo la instancia por defecto (8300 y 8310), y la de
+una demo no toca la por defecto. Si ya corre otra instancia, `run.bat` lo avisa: comparten la GPU y la NPU.
+
 ## Como lo usan los clientes
 
 API estilo OpenAI. El campo `model` es obligatorio: sin el, OVMS responde 412.
@@ -101,8 +115,8 @@ transcripcion no esta garantizada.
 
 ## Reglas de operacion
 
-- Nunca dos procesos usando la NPU a la vez. Los scripts no arrancan si encuentran un
-  `ovms.exe` ajeno a esta instalacion.
+- Evitar dos procesos usando la NPU a la vez (una caida observada, sin medicion). Los scripts no arrancan si
+  encuentran un `ovms.exe` ajeno a esta instalacion, y avisan si ya corre otra instancia de esta.
 - Para detener, usar `stop.bat`: matar `ovms.exe` a mano hace que el supervisor lo relance.
 - El servidor Flask del puerto 8200 puede seguir existiendo, pero si corre al mismo tiempo
   comparte la GPU. `run.bat` lo avisa.

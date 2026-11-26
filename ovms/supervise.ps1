@@ -3,9 +3,10 @@
 # el reporte de errores sigue vivo pero ya no atiende). Se detiene solo tras 3 caidas en 60 segundos.
 #   -Oculto   sin ventana: lo que mostraria va a logs\<Name>.supervisor.log y no espera Enter al rendirse
 param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][int]$Port, [Parameter(Mandatory)][string]$Config,
-      [switch]$Oculto)
+      [switch]$Oculto, [string]$Instancia)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
+if ($Instancia) { Use-Instancia $Instancia }
 if ($Oculto) { Start-Transcript -Path (Join-Path $LogsDir "$Name.supervisor.log") -Append | Out-Null }
 $Host.UI.RawUI.WindowTitle = "OVMS $Name ($Port)"
 Set-Content -Path (Join-Path $RunDir "$Name.supervisor.pid") -Value $PID

@@ -51,26 +51,8 @@ Write-Host "[instalar] OVMS listo en $OvmsDir"
 foreach ($m in $Versions.models) { Install-Modelo $m $ModelsFrom }
 
 # 3. Servables: un grafo por servable, generado desde las plantillas del repo
-$models = $ModelsDir.Replace('\', '/')
-$cache = $CacheDir.Replace('\', '/')
-foreach ($g in Get-ChildItem (Join-Path $PSScriptRoot 'graphs') -Directory) {
-    $dir = Join-Path $ServablesDir $g.Name
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    $txt = (Get-Content (Join-Path $g.FullName 'graph.pbtxt') -Raw).Replace('{{MODELS}}', $models).Replace('{{CACHE}}', $cache)
-    [IO.File]::WriteAllText((Join-Path $dir 'graph.pbtxt'), $txt)
-}
-
-function Write-Config([string]$File, [hashtable]$Map) {
-    $list = foreach ($k in $Map.Keys) {
-        @{ config = @{ name = $k; base_path = (Join-Path $ServablesDir $Map[$k]).Replace('\', '/') } }
-    }
-    $json = @{ model_config_list = @($list) } | ConvertTo-Json -Depth 5
-    [IO.File]::WriteAllText((Join-Path $Root $File), $json)
-}
-Write-Config 'config_main.json' @{ llm = 'llm'; embed = 'embed'; 'embed-ingest' = 'embed-ingest' }
-Write-Config 'config_stt.json' @{ whisper = 'whisper' }
-Write-Config 'config_stt_gpu.json' @{ whisper = 'whisper-gpu' }
-Write-Config 'config_tts.json' @{ kokoro = 'kokoro' }
+Write-Servables
+Write-Configs
 Write-Host '[instalar] Servables y configuracion generados.'
 
 # 4. Primer arranque: compila las caches (la de NPU tarda varios minutos, una sola vez)
