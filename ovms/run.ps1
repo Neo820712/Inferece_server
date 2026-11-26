@@ -6,7 +6,8 @@
 #   -Dispositivo GPU.N        dispositivo de llm y embed-ingest
 #   -DispositivoOido GPU.N    dispositivo de Whisper en el perfil gpu
 #   -SinCandado    interno: lo usa modelo.ps1, que ya tiene el candado de la instancia
-# Los valores pasados se guardan en instancia.json; los que no se pasan salen de ahi. Con la instancia en marcha no se
+# En una instancia con nombre los valores pasados se guardan en instancia.json; en la por defecto valen solo para este
+# arranque (la comparten varias demos). Los que no se pasan salen de instancia.json. Con la instancia en marcha no se
 # escribe nada: los grafos y la configuracion se regeneran (solo si cambian) en un arranque con la instancia detenida.
 param([switch]$Detach, [ValidateSet('npu', 'gpu')][string]$Profile, [string]$Instancia, [int]$Puerto,
       [ValidatePattern('^(CPU|NPU|GPU(\.[0-9]{1,2})?)$')][string]$Dispositivo,
@@ -14,6 +15,22 @@ param([switch]$Detach, [ValidateSet('npu', 'gpu')][string]$Profile, [string]$Ins
       [switch]$SinCandado)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+# Valores con que corre la instancia viva: los dispositivos de sus grafos en disco (con la instancia en marcha no se
+# escriben) y el perfil de stt segun la configuracion con que se lanzo.
+function Get-EnMarcha($Guardados) {
+    $v = [ordered]@{}
+    foreach ($k in $Guardados.Keys) { $v[$k] = $Guardados[$k] }
+    foreach ($g in @(@('llm', 'device'), @('whisper-gpu', 'device_oido'))) {
+        $grafo = Join-Path $ServablesDir "$($g[0])\graph.pbtxt"
+        if ((Test-Path $grafo) -and [IO.File]::ReadAllText($grafo) -match '(target_)?device:\s*"([^"]+)"') { $v[$g[1]] = $Matches[2] }
+    }
+    $port = $Versions.processes.stt.port
+    $stt = @(Get-CimInstance Win32_Process -Filter "Name='ovms.exe' OR Name='powershell.exe'" |
+        Where-Object { $_.CommandLine -match "(--rest_port|-Port) $port\b" })
+    if ($stt.Count) { $v.perfil = if ($stt | Where-Object { $_.CommandLine -match 'config_stt_gpu\.json' }) { 'gpu' } else { 'npu' } }
+    $v
+}
 
 if (-not (Test-Path (Join-Path $Root 'config_main.json'))) {
     Write-Host '[ovms] El servidor no esta instalado. Ejecuta install.bat primero.' -ForegroundColor Red
@@ -49,7 +66,7 @@ if ($PSBoundParameters.ContainsKey('Dispositivo')) { $pasados.device = $Disposit
 if ($PSBoundParameters.ContainsKey('DispositivoOido')) { $pasados.device_oido = $DispositivoOido }
 if ($PSBoundParameters.ContainsKey('Profile')) { $pasados.perfil = $Profile }
 if (Test-InstanciaViva) {
-    $valores = $leida.Valores
+    $valores = Get-EnMarcha $leida.Valores
     if ($leida.Estado -eq 'corrupto') {
         Write-Host "[ovms] Aviso: instancia.json no sirve ($($leida.Motivo)); se apartara al reiniciar la instancia." -ForegroundColor Yellow
     }
@@ -64,11 +81,13 @@ if (Test-InstanciaViva) {
     foreach ($k in $pasados.Keys) { $valores[$k] = $pasados[$k] }
     $nueva = -not (Test-Path (Join-Path $ConfigDir 'config_main.json'))
     foreach ($d in $ServablesDir, $RunDir, $LogsDir) { New-Item -ItemType Directory -Force $d | Out-Null }
-    Save-Instancia $valores
+    if ($Instancia) { Save-Instancia $valores }
     Update-Servables $valores
     if ($nueva) { Write-Host "[ovms] Instancia '$(Get-NombreInstancia)' creada en $ConfigDir" }
 }
 
+Write-Host ("[ovms] Instancia {0}: main en {1}, oido en {2}." -f (Get-NombreInstancia), $valores.device,
+    $(if ($valores.perfil -eq 'gpu') { $valores.device_oido } else { 'NPU' }))
 $sttConfig = if ($valores.perfil -eq 'gpu') { 'config_stt_gpu.json' } else { 'config_stt.json' }
 $procesos = @(
     @{ Name = 'main'; Config = 'config_main.json' },

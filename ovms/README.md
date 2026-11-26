@@ -126,7 +126,10 @@ Los grafos de `graphs/` son plantillas. Cada instancia guarda sus valores en `in
 run.bat -Detach -Instancia nova -Puerto 8340 -Dispositivo GPU.1 -DispositivoOido GPU.1 -Profile gpu
 ```
 
-Lo que se pasa a `run.bat` se guarda en `instancia.json`; lo que no se pasa sale de ahi. Con la instancia detenida,
+En una instancia con nombre, lo que se pasa a `run.bat` queda guardado en `instancia.json` y vale para los proximos
+arranques; lo que no se pasa sale de ahi. En la instancia por defecto, que comparten varias demos, lo pasado vale solo
+para ese arranque y no se guarda. `run.bat` imprime siempre lo efectivo, por ejemplo
+`[ovms] Instancia nova: main en GPU, oido en NPU.` Con la instancia detenida,
 `run.bat` regenera grafos y configuraciones y escribe solo los archivos que cambiaron, por un temporal que reemplaza
 al original. Con la instancia en marcha no escribe nada (OVMS relee sus archivos cuando cambian): si se pidieron otros
 dispositivos, avisa que el cambio se aplica al reiniciarla. Un `instancia.json` que no se puede leer o con un valor
