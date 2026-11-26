@@ -1,6 +1,6 @@
 # Verificación de seguridad
 
-Revisado sobre: 51ea3ca
+Revisado sobre: 2df2eff
 Fecha: 2026-11-26
 
 Alcance: servidor de inferencia local. Etiquetas que aplican: **T** (toda app), **A** (expone una API, solo en
@@ -34,17 +34,19 @@ lanzan y detienen OpenVINO Model Server 2026.4.1) y el servidor Flask anterior (
 | S097 | cubierto | Sin rutas huérfanas en `ovms/`; el servidor Flask se conserva para los clientes que aún usan 8200. |
 | S098 | no aplica | Sin interfaz. |
 | S099 | no aplica | Herramienta interna. |
-| S117 | cubierto | Los scripts arman comandos con valores propios (puertos, rutas de la instalación); el nombre de instancia se valida con `^[a-z0-9_-]{1,32}$` (`common.ps1`, `Use-Instancia`). |
+| S117 | cubierto | Los scripts arman comandos con valores propios (puertos, rutas de la instalación). Lo que llega de quien llama se valida antes de usarse: nombre de instancia `^[a-z0-9_-]{1,32}$` (`Use-Instancia`), dispositivo `ValidatePattern` (`modelo.ps1`), modelo `^OpenVINO/[A-Za-z0-9._-]{1,100}$` y `-int4-ov`, parsers `^[a-z0-9_]{1,32}$`, `plugin_config` objeto sin comillas simples (`Test-ValoresInstancia`, `common.ps1`). El relanzamiento desacoplado pasa el comando en `-EncodedCommand` (base64), sin interpolar texto en una línea de comandos. |
 | S118 | no aplica | Sin plantillas con texto del usuario (las de grafos se llenan con rutas propias). |
-| S119 | cubierto | Rutas de instancia construidas con `Join-Path` sobre `%LOCALAPPDATA%\InferenceServer` y un nombre validado. |
+| S119 | cubierto | Rutas de instancia construidas con `Join-Path` sobre `%LOCALAPPDATA%\InferenceServer` y un nombre validado; la carpeta del modelo sale del id validado. |
+| S152 | cubierto | Cambio de modelo con estados explícitos y vuelta atrás: marca `run\cambio`, `instancia.json.anterior`, restauración en `run.ps1` si la marca quedó de un cambio cortado; probado con `.xml` dañado, primera vez, proceso matado en cada paso, dos cambios a la vez y detener durante descarga y carga (plan A3, 2026-11-26). |
+| S155 | cubierto | Disco: `modelo.ps1` exige libre ≥ descarga + margen y sale con 2 si no alcanza. |
+| S157 | cubierto | Falla cerrada: un `instancia.json` corrupto se aparta y se usa el de fábrica; un modelo que no carga vuelve al anterior. |
+| S160 | cubierto | Candado por instancia (`FileShare.None`) en run, stop y modelo: ninguna operación queda a medias por otra simultánea. |
 | S121 | no aplica | Sin XML. |
 | S122 | cubierto | Solo JSON. |
 | S123 | no aplica | Sin expresiones regulares sobre entrada ajena en el servidor. |
 | S129 | no aplica | Sin comparación de nombres del usuario. |
 | S130 | pendiente | `server.py` no fija `MAX_CONTENT_LENGTH`. Tarea (2026-12-26). OVMS fija su propio tope. |
 | S141-S150 | no aplica | API sin usuarios ni objetos propios, escucha solo en 127.0.0.1 (`--rest_bind_address 127.0.0.1`, `app.run(host="127.0.0.1")`). |
-| S157 | cubierto | `run.ps1` no arranca si hay un `ovms.exe` ajeno a la instalación (`Assert-NoForeignOvms`). |
-| S160 | cubierto | Descarga cortada: se retoma o se rehace (`Install-Modelo`); instalación con `$ErrorActionPreference = 'Stop'`. |
 | S161-S170 | no aplica | El servidor no arma prompts ni guarda datos: los arma cada cliente, que tiene su propia hoja. |
 | S165 | pendiente | `server.py` no pone tope a `max_tokens` que manda el cliente. Tarea (2026-12-26). OVMS: cada cliente fija su tope. |
 | S168 | cubierto | OVMS bajado con hash SHA-256 comprobado (`versions.json`, `install.ps1`); modelos de la organización OpenVINO en Hugging Face. |
