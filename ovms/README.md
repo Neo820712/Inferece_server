@@ -47,6 +47,12 @@ Doble clic en `install.bat`. Descarga OVMS (verifica su hash), baja los modelos,
 servables desde `graphs/` y hace un primer arranque que compila las caches. La de la NPU
 tarda unos 4 minutos y se hace una sola vez.
 
+La instalacion convive con las instancias en marcha: no las detiene ni les escribe nada (los servables de la por
+defecto se actualizan al reiniciarla) y compila en sus propios puertos, 8390 y 8391. No compila el modelo de lenguaje
+si hay cualquier `ovms.exe` vivo, ni la NPU si el equipo no la tiene o si otro `ovms.exe` vivo la usa: lo avisa y esa
+cache se compila en el primer arranque. Compila para el dispositivo de la instancia por defecto (`GPU`, la integrada
+en una workstation); una instancia en otra GPU compila la suya en su primer arranque.
+
 Si la instalacion se corta (red, cierre), volver a ejecutarla la completa: un modelo cuenta como
 bajado solo si cada `.xml` tiene su `.bin` y no quedo un `ovms --pull` a medias; OVMS retoma lo que
 corto y lo que quedo a medias por otro medio se baja de nuevo.
@@ -93,6 +99,81 @@ grafos, `run/` y `logs/`). Comparte el binario, los modelos en disco y la cache 
 instancia carga los suyos. `stop.bat` sin `-Instancia` detiene solo la instancia por defecto (8300 y 8310), y la de
 una demo no toca la por defecto. Si ya corre otra instancia, `run.bat` lo avisa: comparten la GPU y la NPU.
 
+Registro de puertos (cada instancia usa un par: main en el primero, stt en el siguiente):
+
+| Puertos | Uso |
+|---|---|
+| 8300 / 8310 | instancia por defecto (8320 para `tts`) |
+| 8340 / 8341 | instancia `nova` |
+| 8390 / 8391 | compilacion inicial del instalador |
+| 8510-8530 | Educacionhibrida |
+
+### Modelo y dispositivos de una instancia
+
+Los grafos de `graphs/` son plantillas. Cada instancia guarda sus valores en `instancia.json` (la por defecto, en
+`%LOCALAPPDATA%\InferenceServer\instancia.json`):
+
+| Campo | Que fija | Si falta |
+|---|---|---|
+| `llm` | modelo del grafo `llm` (`OpenVINO/<id>`, bajado en `models\OpenVINO`) | `OpenVINO/gemma-4-E4B-it-int4-ov` |
+| `tool_parser`, `reasoning_parser` | parsers del grafo `llm`; `null` deja que OVMS los detecte | `null` |
+| `plugin_config` | `plugin_config` del grafo `llm`; `{{CACHE}}` es la cache compartida | `CACHE_DIR` y `prompt_lookup: true` |
+| `device` | dispositivo de `llm` y `embed-ingest` (`GPU`, `GPU.N`, `CPU`) | `GPU` |
+| `device_oido` | dispositivo de Whisper en el perfil `gpu` | `GPU` |
+| `perfil` | `npu` o `gpu` para `stt` | `npu` |
+
+```cmd
+run.bat -Detach -Instancia nova -Puerto 8340 -Dispositivo GPU.1 -DispositivoOido GPU.1 -Profile gpu
+```
+
+Lo que se pasa a `run.bat` se guarda en `instancia.json`; lo que no se pasa sale de ahi. Con la instancia detenida,
+`run.bat` regenera grafos y configuraciones y escribe solo los archivos que cambiaron, por un temporal que reemplaza
+al original. Con la instancia en marcha no escribe nada (OVMS relee sus archivos cuando cambian): si se pidieron otros
+dispositivos, avisa que el cambio se aplica al reiniciarla. Un `instancia.json` que no se puede leer o con un valor
+invalido queda apartado como `instancia.json.corrupto`, con un aviso, y la instancia arranca con los valores de
+fabrica.
+
+Un dispositivo que no existe (por ejemplo `GPU.9`) no deja el servable en error: OVMS 2026.4.1 termina enseguida, sin
+nada en su log, y el supervisor deja de relanzarlo tras tres caidas.
+
+`run.bat`, `stop.bat` y los cambios de modelo toman el candado de la instancia (`run\instancia.lock`): con otra
+operacion en curso salen con codigo 3 y "La instancia <nombre> esta ocupada por otra operacion". `-SinCandado` es
+interno: lo usa el cambio de modelo, que ya tiene el candado.
+
+### Cambio de modelo de lenguaje
+
+```cmd
+powershell -File modelo.ps1 -Instancia nova -Puerto 8340 -Modelo OpenVINO/Qwen3-8B-int4-ov -ToolParser hermes3 -ReasoningParser qwen3 -DescargaGB 4.9
+```
+
+Baja el modelo si falta (reanudable; `-DescargaGB` es obligatorio en ese caso y exige ese espacio mas 2 GB libres),
+guarda el `instancia.json` anterior como `instancia.json.anterior`, reescribe el grafo `llm`, reinicia solo `main`
+(`stt` sigue en marcha) y espera a que cargue. Solo modelos `OpenVINO/*-int4-ov` ya convertidos. `-PluginConfig <json>`
+y `-Dispositivo GPU.N` cambian tambien esos valores; `-SoloBajar` solo baja. La salida va como `[modelo] bajando`,
+`[modelo] cargando (N s)`, `[modelo] listo en N s`, `[modelo] error: <motivo>`, y la ultima linea es siempre
+`[modelo] fin <codigo>`:
+
+| Codigo | Significado |
+|---|---|
+| 0 | listo con el modelo nuevo |
+| 1 | fallo y quedo el anterior |
+| 2 | faltan datos o no hay disco |
+| 3 | instancia ocupada |
+
+Si el modelo no carga, vuelve al anterior y reinicia `main` con el. Deja de esperar antes del tope si OVMS marca el
+servable con `FAILED_PRECONDITION` (un modelo que no se puede leer) o si el supervisor se rinde (un dispositivo
+inexistente: `ovms.exe` termina sin error en su log). Si el proceso muere a mitad, queda la marca `run\cambio` y el
+proximo `run.bat` de la instancia vuelve al anterior antes de lanzar. `stop.bat` durante un cambio le pide cancelar
+(`run\cancelar`), espera hasta 60 s a que vuelva al anterior y despues detiene; durante la descarga, la corta (queda
+reanudable).
+
+`-Desacoplado` se relanza por WMI, fuera del arbol de procesos de quien lo llama (un lanzador que se cierra no lo
+mata), con la instalacion como `-Raiz` (respeta un `LOCALAPPDATA` redirigido) y escribe su salida en
+`instancias\<nombre>\logs\modelo.log`; la llamada vuelve enseguida con el PID. Un JSON en la linea de comandos de
+PowerShell 5.1 pierde sus comillas: escapar como `'{\"CACHE_DIR\":\"{{CACHE}}\"}'`.
+
+`versions.json` lleva `api`: la version de esta interfaz de scripts que exigen las demos (hoy 2).
+
 ## Como lo usan los clientes
 
 API estilo OpenAI. El campo `model` es obligatorio: sin el, OVMS responde 412.
@@ -137,3 +218,5 @@ Core Ultra 7 268V, Arc 140V, NPU, 32 GB, 2026-10-01.
 | Arranque de `stt` en el perfil GPU | 17 s |
 | Memoria de `main` y `stt` | 8,2 GB y 2,6 GB |
 | Coseno entre el embedding de CPU y el de GPU del mismo texto | 0,9996 |
+| Cambio de Gemma 4 E4B a Qwen3-8B ya bajado, carga de `main` (2026-11-26) | 17 s |
+| Vuelta al anterior tras un modelo que no carga o un dispositivo inexistente (2026-11-26) | 12-14 s |

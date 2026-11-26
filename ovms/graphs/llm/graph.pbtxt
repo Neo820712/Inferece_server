@@ -17,11 +17,11 @@
     node_options: {
         [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {
             max_num_seqs:256,
-            device: "GPU",
-            models_path: "{{MODELS}}/gemma-4-E4B-it-int4-ov",
-            plugin_config: '{"CACHE_DIR":"{{CACHE}}","prompt_lookup":true}',
+            device: "{{DEVICE}}",
+            models_path: "{{MODELS}}/{{LLM}}",
+            plugin_config: '{{PLUGIN_CONFIG}}',
             enable_prefix_caching: true,
-            cache_size: 2,
+            cache_size: 2,{{PARSERS}}
         }
     }
     input_stream_handler {

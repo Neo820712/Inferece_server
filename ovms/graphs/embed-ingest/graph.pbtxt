@@ -14,7 +14,7 @@ node {
             truncate: true,
             max_length: 512,
             pooling: LAST,
-            target_device: "GPU",
+            target_device: "{{DEVICE}}",
             plugin_config: '{"NUM_STREAMS":"1","CACHE_DIR":"{{CACHE}}"}',
         }
     }
