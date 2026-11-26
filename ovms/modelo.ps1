@@ -30,7 +30,8 @@ $registroModelo = $null
 
 function Say([string]$Texto) {
     Write-Host $Texto
-    if ($registroModelo) { Add-Content -Path $registroModelo -Value $Texto -Encoding UTF8 }
+    # AppendAllText y no Add-Content: Add-Content falla si otro proceso esta leyendo el registro con Get-Content.
+    if ($registroModelo) { [IO.File]::AppendAllText($registroModelo, "$Texto`r`n", [Text.Encoding]::UTF8) }
 }
 
 function Exit-Modelo([int]$Codigo) {
@@ -63,7 +64,7 @@ for ($t = Get-Date; $Registro -and -not $tomado -and ((Get-Date) - $t).TotalSeco
 if (-not $tomado) { Write-Ocupada; Say "[modelo] error: la instancia $Instancia esta ocupada"; Exit-Modelo 3 }
 if ($Registro -or $Desacoplado) {
     New-Item -ItemType Directory -Force $LogsDir | Out-Null
-    Set-Content -Path $log -Value "[modelo] inicio (PID $PID)" -Encoding UTF8
+    [IO.File]::WriteAllText($log, "[modelo] inicio (PID $PID)`r`n", [Text.Encoding]::UTF8)
     $registroModelo = $log
 }
 
