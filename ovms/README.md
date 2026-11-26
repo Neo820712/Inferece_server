@@ -175,7 +175,8 @@ reanudable), y durante la vuelta al anterior deja de esperar su carga. Si a los 
 mata), con la instalacion como `-Raiz` (respeta un `LOCALAPPDATA` redirigido) y escribe su salida en
 `instancias\<nombre>\logs\modelo.log`. La llamada toma antes el candado: con la instancia ocupada sale con 3 sin tocar el
 registro de la operacion en curso; un error de los datos sale con 2 y queda en el registro (`[modelo] fin 2`). Si no,
-vuelve cuando el proceso relanzado tomo el candado y empezo el registro (`[modelo] inicio (PID n)`), con su PID. Un JSON en la linea de comandos de
+vuelve cuando el proceso relanzado tomo el candado y empezo el registro (`[modelo] inicio (PID n)`), con su PID; el
+relanzado espera hasta 5 s a que la llamada suelte el candado, y si termina sin tomarlo la llamada sale con su codigo. Un JSON en la linea de comandos de
 PowerShell 5.1 pierde sus comillas: escapar como `'{\"CACHE_DIR\":\"{{CACHE}}\"}'`.
 
 `versions.json` lleva `api`: la version de esta interfaz de scripts que exigen las demos (hoy 2).
