@@ -50,10 +50,11 @@ Write-Host "[instalar] OVMS listo en $OvmsDir"
 . (Join-Path $OvmsDir 'setupvars.ps1') | Out-Null
 foreach ($m in $Versions.models) { Install-Modelo $m $ModelsFrom }
 
-# 3. Servables: un grafo por servable, generado desde las plantillas del repo
-Write-Servables
-Write-Configs
-Write-Host '[instalar] Servables y configuracion generados.'
+# 3. Servables: un grafo por servable, generado desde las plantillas del repo con los valores de instancia.json
+$leida = Read-Instancia
+if ($leida.Estado -eq 'corrupto') { Move-InstanciaCorrupta $leida.Motivo }
+Update-Servables $leida.Valores
+Write-Host '[instalar] Servables y configuracion al dia.'
 
 # 4. Primer arranque: compila las caches (la de NPU tarda varios minutos, una sola vez)
 if (-not $SkipWarmup) {

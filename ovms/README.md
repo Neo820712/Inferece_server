@@ -93,6 +93,49 @@ grafos, `run/` y `logs/`). Comparte el binario, los modelos en disco y la cache 
 instancia carga los suyos. `stop.bat` sin `-Instancia` detiene solo la instancia por defecto (8300 y 8310), y la de
 una demo no toca la por defecto. Si ya corre otra instancia, `run.bat` lo avisa: comparten la GPU y la NPU.
 
+Registro de puertos (cada instancia usa un par: main en el primero, stt en el siguiente):
+
+| Puertos | Uso |
+|---|---|
+| 8300 / 8310 | instancia por defecto (8320 para `tts`) |
+| 8340 / 8341 | instancia `nova` |
+| 8390 / 8391 | compilacion inicial del instalador |
+| 8510-8530 | Educacionhibrida |
+
+### Modelo y dispositivos de una instancia
+
+Los grafos de `graphs/` son plantillas. Cada instancia guarda sus valores en `instancia.json` (la por defecto, en
+`%LOCALAPPDATA%\InferenceServer\instancia.json`):
+
+| Campo | Que fija | Si falta |
+|---|---|---|
+| `llm` | modelo del grafo `llm` (`OpenVINO/<id>`, bajado en `models\OpenVINO`) | `OpenVINO/gemma-4-E4B-it-int4-ov` |
+| `tool_parser`, `reasoning_parser` | parsers del grafo `llm`; `null` deja que OVMS los detecte | `null` |
+| `plugin_config` | `plugin_config` del grafo `llm`; `{{CACHE}}` es la cache compartida | `CACHE_DIR` y `prompt_lookup: true` |
+| `device` | dispositivo de `llm` y `embed-ingest` (`GPU`, `GPU.N`, `CPU`) | `GPU` |
+| `device_oido` | dispositivo de Whisper en el perfil `gpu` | `GPU` |
+| `perfil` | `npu` o `gpu` para `stt` | `npu` |
+
+```cmd
+run.bat -Detach -Instancia nova -Puerto 8340 -Dispositivo GPU.1 -DispositivoOido GPU.1 -Profile gpu
+```
+
+Lo que se pasa a `run.bat` se guarda en `instancia.json`; lo que no se pasa sale de ahi. Con la instancia detenida,
+`run.bat` regenera grafos y configuraciones y escribe solo los archivos que cambiaron, por un temporal que reemplaza
+al original. Con la instancia en marcha no escribe nada (OVMS relee sus archivos cuando cambian): si se pidieron otros
+dispositivos, avisa que el cambio se aplica al reiniciarla. Un `instancia.json` que no se puede leer o con un valor
+invalido queda apartado como `instancia.json.corrupto`, con un aviso, y la instancia arranca con los valores de
+fabrica.
+
+Un dispositivo que no existe (por ejemplo `GPU.9`) no deja el servable en error: OVMS 2026.4.1 termina enseguida, sin
+nada en su log, y el supervisor deja de relanzarlo tras tres caidas.
+
+`run.bat`, `stop.bat` y los cambios de modelo toman el candado de la instancia (`run\instancia.lock`): con otra
+operacion en curso salen con codigo 3 y "La instancia <nombre> esta ocupada por otra operacion". `-SinCandado` es
+interno: lo usa el cambio de modelo, que ya tiene el candado.
+
+`versions.json` lleva `api`: la version de esta interfaz de scripts que exigen las demos (hoy 2).
+
 ## Como lo usan los clientes
 
 API estilo OpenAI. El campo `model` es obligatorio: sin el, OVMS responde 412.

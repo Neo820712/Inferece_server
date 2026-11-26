@@ -11,37 +11,128 @@ $script:ConfigDir = $Root
 $script:InstanciaActiva = ''
 $script:Versions = Get-Content (Join-Path $PSScriptRoot 'versions.json') -Raw | ConvertFrom-Json
 
-# Grafos de cada servable, generados desde las plantillas del repo en $ServablesDir.
-function Write-Servables {
-    $models = $ModelsDir.Replace('\', '/')
-    $cache = $CacheDir.Replace('\', '/')
-    foreach ($g in Get-ChildItem (Join-Path $PSScriptRoot 'graphs') -Directory) {
-        $dir = Join-Path $ServablesDir $g.Name
-        New-Item -ItemType Directory -Force $dir | Out-Null
-        $txt = (Get-Content (Join-Path $g.FullName 'graph.pbtxt') -Raw).Replace('{{MODELS}}', $models).Replace('{{CACHE}}', $cache)
-        [IO.File]::WriteAllText((Join-Path $dir 'graph.pbtxt'), $txt)
+# Valores de una instancia guardados en instancia.json: modelo de lenguaje, parsers, plugin_config del grafo llm,
+# dispositivo del lenguaje y de embed-ingest, dispositivo de Whisper en el perfil gpu, y perfil de stt. {{CACHE}} dentro
+# de plugin_config se reemplaza por la cache de compilacion compartida.
+function Get-InstanciaDeFabrica {
+    [ordered]@{
+        llm              = 'OpenVINO/gemma-4-E4B-it-int4-ov'
+        tool_parser      = $null
+        reasoning_parser = $null
+        plugin_config    = [ordered]@{ CACHE_DIR = '{{CACHE}}'; prompt_lookup = $true }
+        device           = 'GPU'
+        device_oido      = 'GPU'
+        perfil           = 'npu'
     }
 }
 
+$script:PatronDispositivo = '^(CPU|NPU|GPU(\.[0-9]{1,2})?)$'
+
+# Motivo por el que los valores no sirven, o $null si sirven. Todo lo que se valida aca termina dentro de un grafo.
+function Test-ValoresInstancia($V) {
+    if ("$($V.llm)" -notmatch '^OpenVINO/[A-Za-z0-9._-]{1,100}$') { return "llm invalido: '$($V.llm)'" }
+    foreach ($k in 'tool_parser', 'reasoning_parser') {
+        if ($V.$k -and "$($V.$k)" -notmatch '^[a-z0-9_]{1,32}$') { return "$k invalido: '$($V.$k)'" }
+    }
+    foreach ($k in 'device', 'device_oido') {
+        if ("$($V.$k)" -notmatch $PatronDispositivo) { return "$k invalido: '$($V.$k)'" }
+    }
+    if ($V.perfil -notin 'npu', 'gpu') { return "perfil invalido: '$($V.perfil)'" }
+    if (-not ($V.plugin_config -is [Management.Automation.PSCustomObject] -or $V.plugin_config -is [Collections.IDictionary])) {
+        return 'plugin_config no es un objeto'
+    }
+    if ((ConvertTo-Json $V.plugin_config -Compress -Depth 4).Contains("'")) { return 'plugin_config con comilla simple' }
+    return $null
+}
+
+# Lee instancia.json de la instancia activa sin escribir nada. Estado: falta, ok o corrupto (no se lee o un valor no
+# sirve). Los campos que falten salen de fabrica; si esta corrupto, todos.
+function Read-Instancia {
+    $ruta = Join-Path $ConfigDir 'instancia.json'
+    $valores = Get-InstanciaDeFabrica
+    if (-not (Test-Path $ruta)) { return [pscustomobject]@{ Valores = $valores; Estado = 'falta'; Motivo = $null } }
+    try {
+        $leido = [IO.File]::ReadAllText($ruta) | ConvertFrom-Json -ErrorAction Stop
+        if ($leido -isnot [Management.Automation.PSCustomObject]) { throw 'no es un objeto JSON' }
+        foreach ($k in @($valores.Keys)) {
+            if ($leido.PSObject.Properties.Name -contains $k) { $valores[$k] = $leido.$k }
+        }
+        $motivo = Test-ValoresInstancia $valores
+    } catch { $motivo = "$_" }
+    if ($motivo) { return [pscustomobject]@{ Valores = (Get-InstanciaDeFabrica); Estado = 'corrupto'; Motivo = $motivo } }
+    return [pscustomobject]@{ Valores = $valores; Estado = 'ok'; Motivo = $null }
+}
+
+# Aparta un instancia.json corrupto como instancia.json.corrupto y lo avisa.
+function Move-InstanciaCorrupta([string]$Motivo) {
+    $ruta = Join-Path $ConfigDir 'instancia.json'
+    Move-Item $ruta "$ruta.corrupto" -Force
+    Write-Host "[ovms] Aviso: instancia.json no servia ($Motivo). Se usan los valores de fabrica; el archivo quedo como instancia.json.corrupto." -ForegroundColor Yellow
+}
+
+# Escribe un archivo solo si su contenido cambio, por un temporal al lado que reemplaza al original de una vez: un
+# proceso que lo lee nunca ve un archivo a medias. Devuelve $true si escribio. Sin copia de respaldo: [NullString], porque
+# PowerShell pasa $null a un parametro string de .NET como cadena vacia y Replace la rechaza.
+function Write-SiCambia([string]$Ruta, [string]$Texto) {
+    if ((Test-Path $Ruta) -and [IO.File]::ReadAllText($Ruta) -ceq $Texto) { return $false }
+    $tmp = "$Ruta.tmp"
+    [IO.File]::WriteAllText($tmp, $Texto)
+    if (Test-Path $Ruta) { [IO.File]::Replace($tmp, $Ruta, [NullString]::Value) } else { [IO.File]::Move($tmp, $Ruta) }
+    return $true
+}
+
+function Save-Instancia($Valores) {
+    $null = Write-SiCambia (Join-Path $ConfigDir 'instancia.json') ($Valores | ConvertTo-Json -Depth 5)
+}
+
+# Grafos y configuraciones de la instancia activa, armados en memoria desde las plantillas del repo con los valores de
+# $Instancia (los de Read-Instancia). Cada archivo se escribe solo si cambio. Solo la llaman run.ps1 e install.ps1, y
+# nunca con la instancia en marcha: OVMS relee su configuracion y sus grafos cuando cambian.
+function Update-Servables($Instancia) {
+    $models = $ModelsDir.Replace('\', '/')
+    $cache = $CacheDir.Replace('\', '/')
+    $escritos = 0
+    foreach ($g in Get-ChildItem (Join-Path $PSScriptRoot 'graphs') -Directory) {
+        $txt = [IO.File]::ReadAllText((Join-Path $g.FullName 'graph.pbtxt'))
+        $nl = if ($txt.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $parsers = ''
+        foreach ($k in 'tool_parser', 'reasoning_parser') {
+            if ($Instancia.$k) { $parsers += "$nl            ${k}: `"$($Instancia.$k)`"," }
+        }
+        $txt = $txt.Replace('{{LLM}}', $Instancia.llm.Split('/')[1]).Replace('{{PARSERS}}', $parsers).
+            Replace('{{PLUGIN_CONFIG}}', (ConvertTo-Json $Instancia.plugin_config -Compress -Depth 4)).
+            Replace('{{DEVICE_OIDO}}', $Instancia.device_oido).Replace('{{DEVICE}}', $Instancia.device).
+            Replace('{{MODELS}}', $models).Replace('{{CACHE}}', $cache)
+        $dir = Join-Path $ServablesDir $g.Name
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        if (Write-SiCambia (Join-Path $dir 'graph.pbtxt') $txt) { $escritos++ }
+    }
+    $escritos += Write-Configs
+    if ($escritos) { Write-Host "[ovms] Servables de la instancia $(Get-NombreInstancia): $escritos archivos actualizados." }
+}
+
+# Configuraciones de cada proceso. Devuelve cuantos archivos escribio.
 function Write-Configs {
     $mapas = [ordered]@{
-        'config_main.json'    = @{ llm = 'llm'; embed = 'embed'; 'embed-ingest' = 'embed-ingest' }
-        'config_stt.json'     = @{ whisper = 'whisper' }
-        'config_stt_gpu.json' = @{ whisper = 'whisper-gpu' }
-        'config_tts.json'     = @{ kokoro = 'kokoro' }
+        'config_main.json'    = [ordered]@{ 'embed-ingest' = 'embed-ingest'; embed = 'embed'; llm = 'llm' }
+        'config_stt.json'     = [ordered]@{ whisper = 'whisper' }
+        'config_stt_gpu.json' = [ordered]@{ whisper = 'whisper-gpu' }
+        'config_tts.json'     = [ordered]@{ kokoro = 'kokoro' }
     }
+    $escritos = 0
     foreach ($archivo in $mapas.Keys) {
         $list = foreach ($k in $mapas[$archivo].Keys) {
-            @{ config = @{ name = $k; base_path = (Join-Path $ServablesDir $mapas[$archivo][$k]).Replace('\', '/') } }
+            [ordered]@{ config = [ordered]@{ name = $k; base_path = (Join-Path $ServablesDir $mapas[$archivo][$k]).Replace('\', '/') } }
         }
-        $json = @{ model_config_list = @($list) } | ConvertTo-Json -Depth 5
-        [IO.File]::WriteAllText((Join-Path $ConfigDir $archivo), $json)
+        $json = [ordered]@{ model_config_list = @($list) } | ConvertTo-Json -Depth 5
+        if (Write-SiCambia (Join-Path $ConfigDir $archivo) $json) { $escritos++ }
     }
+    return $escritos
 }
 
 # Instancia propia de una demo (-Instancia): su configuracion, sus grafos, sus registros y sus puertos (main en $Puerto,
 # stt en $Puerto + 1) en instancias\<nombre>. Comparte con las demas el binario, los modelos y la cache de compilacion,
-# y la deja detener sin tocar la de otra demo. La primera vez se arma desde las plantillas.
+# y la deja detener sin tocar la de otra demo. Solo fija rutas y puertos: no escribe nada.
 function Use-Instancia([string]$Nombre, [int]$Puerto) {
     if ($Nombre -notmatch '^[a-z0-9_-]{1,32}$') { throw "Nombre de instancia invalido: '$Nombre' (minusculas, numeros, - y _)." }
     $script:InstanciaActiva = $Nombre
@@ -53,12 +144,40 @@ function Use-Instancia([string]$Nombre, [int]$Puerto) {
         $Versions.processes.main.port = $Puerto
         $Versions.processes.stt.port = $Puerto + 1
     }
-    foreach ($d in $ServablesDir, $RunDir, $LogsDir) { New-Item -ItemType Directory -Force $d | Out-Null }
-    if (-not (Test-Path (Join-Path $ConfigDir 'config_main.json'))) {
-        Write-Servables
-        Write-Configs
-        Write-Host "[ovms] Instancia '$Nombre' creada en $ConfigDir"
+}
+
+function Get-NombreInstancia { if ($InstanciaActiva) { $InstanciaActiva } else { 'por defecto' } }
+
+# Candado de la instancia activa: un solo run, stop o cambio de modelo a la vez. Lo suelta Unlock-Instancia o el fin
+# del proceso. Ocupado: sale con 3.
+function Lock-Instancia {
+    New-Item -ItemType Directory -Force $RunDir | Out-Null
+    try {
+        $script:CandadoInstancia = [IO.File]::Open((Join-Path $RunDir 'instancia.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch {
+        Write-Host "[ovms] La instancia $(Get-NombreInstancia) esta ocupada por otra operacion." -ForegroundColor Red
+        exit 3
     }
+}
+
+function Unlock-Instancia {
+    if ($script:CandadoInstancia) { $script:CandadoInstancia.Dispose(); $script:CandadoInstancia = $null }
+}
+
+# El supervisor de un proceso de la instancia activa sigue vivo segun su .pid.
+function Test-Supervisor([string]$Name) {
+    $pidFile = Join-Path $RunDir "$Name.supervisor.pid"
+    if (-not (Test-Path $pidFile)) { return $false }
+    $p = Get-Process -Id ([int](Get-Content $pidFile -TotalCount 1)) -ErrorAction SilentlyContinue
+    return [bool]($p -and $p.ProcessName -eq 'powershell')
+}
+
+# Algun proceso de la instancia activa (main o stt) escucha o tiene su supervisor vivo.
+function Test-InstanciaViva {
+    foreach ($n in 'main', 'stt') {
+        if ((Test-Port $Versions.processes.$n.port) -or (Test-Supervisor $n)) { return $true }
+    }
+    return $false
 }
 
 function Test-Port([int]$Port) {
