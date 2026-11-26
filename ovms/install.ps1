@@ -2,18 +2,36 @@
 #   -ModelsFrom <carpeta>  copia los modelos desde una carpeta local en vez de descargarlos
 #   -OvmsZip <archivo>     usa un zip de OVMS ya descargado
 #   -SkipWarmup            no hace el primer arranque que compila las caches
+# Convive con las instancias en marcha: no las detiene, no les escribe nada y compila en sus propios puertos (8390 y
+# 8391). Lo que no puede compilar sin chocar con un ovms.exe vivo lo deja para el primer arranque.
 param([string]$ModelsFrom, [string]$OvmsZip, [switch]$SkipWarmup)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-Assert-NoForeignOvms
-foreach ($n in 'main', 'stt') {
-    if (Test-Port $Versions.processes.$n.port) {
-        Write-Host "[instalar] El proceso '$n' esta en marcha. Ejecuta stop.bat antes de instalar." -ForegroundColor Red
-        exit 2
-    }
+# La NPU de Intel (Intel AI Boost) presente y funcionando.
+function Test-Npu {
+    [bool](Get-PnpDevice -PresentOnly -Class ComputeAccelerator -Status OK -ErrorAction SilentlyContinue |
+        Where-Object { $_.FriendlyName -match 'AI Boost|NPU' })
 }
+
+# Algun ovms.exe vivo sirve un grafo en la NPU segun su configuracion. Si no se puede leer, se supone que si.
+function Test-OvmsEnNpu($Procesos) {
+    foreach ($p in $Procesos) {
+        if ($p.CommandLine -match '--target_device\s+NPU') { return $true }
+        if ($p.CommandLine -notmatch '--config_path\s+"?([^"]+?)"?(\s+--|$)') { continue }
+        try {
+            $cfg = [IO.File]::ReadAllText($Matches[1]) | ConvertFrom-Json
+            foreach ($m in $cfg.model_config_list) {
+                $grafo = Join-Path $m.config.base_path 'graph.pbtxt'
+                if ((Test-Path $grafo) -and [IO.File]::ReadAllText($grafo) -match 'device:\s*"NPU') { return $true }
+            }
+        } catch { return $true }
+    }
+    return $false
+}
+
+Assert-NoForeignOvms
 
 foreach ($d in $Root, $ModelsDir, $CacheDir, $ServablesDir, $RunDir, $LogsDir) {
     New-Item -ItemType Directory -Force $d | Out-Null
@@ -50,25 +68,43 @@ Write-Host "[instalar] OVMS listo en $OvmsDir"
 . (Join-Path $OvmsDir 'setupvars.ps1') | Out-Null
 foreach ($m in $Versions.models) { Install-Modelo $m $ModelsFrom }
 
-# 3. Servables: un grafo por servable, generado desde las plantillas del repo con los valores de instancia.json
-$leida = Read-Instancia
-if ($leida.Estado -eq 'corrupto') { Move-InstanciaCorrupta $leida.Motivo }
-Update-Servables $leida.Valores
-Write-Host '[instalar] Servables y configuracion al dia.'
+# 3. Servables de la instancia por defecto, generados desde las plantillas con los valores de instancia.json. Con la
+# instancia en marcha no se escribe nada: OVMS relee sus archivos cuando cambian.
+if (Test-InstanciaViva) {
+    Write-Host '[instalar] La instancia por defecto esta en marcha: sus servables se actualizan al reiniciarla.' -ForegroundColor Yellow
+} else {
+    $leida = Read-Instancia
+    if ($leida.Estado -eq 'corrupto') { Move-InstanciaCorrupta $leida.Motivo }
+    Update-Servables $leida.Valores
+    Write-Host '[instalar] Servables y configuracion al dia.'
+}
 
-# 4. Primer arranque: compila las caches (la de NPU tarda varios minutos, una sola vez)
+# 4. Primer arranque: compila las caches (la de NPU tarda varios minutos, una sola vez) con la configuracion de la
+# instancia por defecto, en los puertos de la compilacion. Wait-Servables lee el puerto de $Versions.
 if (-not $SkipWarmup) {
+    $Versions.processes.main.port = 8390
+    $Versions.processes.stt.port = 8391
+    $hayNpu = Test-Npu
     foreach ($n in 'stt', 'main') {
+        $vivos = @(Get-CimInstance Win32_Process -Filter "Name='ovms.exe'")
+        $motivo = if ($n -eq 'main' -and $vivos.Count) { "hay otro ovms.exe en marcha (PID $($vivos.ProcessId -join ', '))" }
+            elseif ($n -eq 'stt' -and -not $hayNpu) { 'no hay NPU; sin ella Whisper corre en la GPU (run.bat -Profile gpu)' }
+            elseif ($n -eq 'stt' -and (Test-OvmsEnNpu $vivos)) { 'otro ovms.exe en marcha usa la NPU' }
+        if ($motivo) {
+            Write-Host "[instalar] No se compila '$n' ahora: $motivo. Se compila en el primer arranque." -ForegroundColor Yellow
+            continue
+        }
         $port = $Versions.processes.$n.port
-        Write-Host "[instalar] Compilando cache de '$n' (puede tardar varios minutos)..."
+        Write-Host "[instalar] Compilando cache de '$n' en el puerto $port (puede tardar varios minutos)..."
         $p = Start-Process -FilePath (Join-Path $OvmsDir 'ovms.exe') -PassThru -WindowStyle Hidden -ArgumentList @(
             '--rest_port', $port, '--rest_bind_address', '127.0.0.1',
             '--config_path', "`"$(Join-Path $Root "config_$n.json")`"",
             '--log_path', "`"$(Join-Path $LogsDir "install_$n.log")`"")
-        $ok = Wait-Servables $n 900
+        $ok = Wait-Servables $n 900 $p
         Stop-Process -Id $p.Id -Force -Confirm:$false -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 3
         if (-not $ok) { throw "El proceso '$n' no quedo disponible. Revisa $LogsDir\install_$n.log" }
     }
 }
 Write-Host '[instalar] Servidor de inferencia instalado.' -ForegroundColor Green
+exit 0

@@ -265,11 +265,13 @@ function Get-ServableStates([int]$Port) {
     return $out
 }
 
-# Espera a que los servables del proceso queden AVAILABLE. Devuelve $true o $false.
-function Wait-Servables([string]$Name, [int]$TimeoutSec) {
+# Espera a que los servables del proceso queden AVAILABLE. Devuelve $true o $false. Con $Proceso (un ovms.exe lanzado
+# sin supervisor), $false en cuanto ese proceso termina.
+function Wait-Servables([string]$Name, [int]$TimeoutSec, $Proceso) {
     $proc = $Versions.processes.$Name
     $t = Get-Date
     while (((Get-Date) - $t).TotalSeconds -lt $TimeoutSec) {
+        if ($Proceso -and $Proceso.HasExited) { Write-Host "`n[ovms] ${Name}: el proceso termino."; return $false }
         $s = Get-ServableStates $proc.port
         if ($s) {
             $ok = @($proc.servables | Where-Object { $s[$_] -eq 'AVAILABLE' }).Count
