@@ -1,6 +1,6 @@
 # Verificación de seguridad
 
-Revisado sobre: 72f7f9a
+Revisado sobre: e42df06
 Fecha: 2026-11-26
 
 Alcance: servidor de inferencia local. Etiquetas que aplican: **T** (toda app), **A** (expone una API, solo en
@@ -69,5 +69,4 @@ lanzan y detienen OpenVINO Model Server 2026.4.1) y el servidor Flask anterior (
 
 ## Pendiente fuera de los controles
 
-- 19 commits ya publicados tienen como autor un correo corporativo en vez del `noreply` de GitHub. Corregirlo exige
-  reescribir el historial publicado: decisión del dueño del repo.
+- Historial reescrito el 2026-11-26: todos los commits publicados usan el correo `noreply` de GitHub (el contenido de cada uno no cambio).
