@@ -7,7 +7,59 @@ $script:CacheDir = Join-Path $Root 'cache'
 $script:ServablesDir = Join-Path $Root 'servables'
 $script:RunDir = Join-Path $Root 'run'
 $script:LogsDir = Join-Path $Root 'logs'
+$script:ConfigDir = $Root
+$script:InstanciaActiva = ''
 $script:Versions = Get-Content (Join-Path $PSScriptRoot 'versions.json') -Raw | ConvertFrom-Json
+
+# Grafos de cada servable, generados desde las plantillas del repo en $ServablesDir.
+function Write-Servables {
+    $models = $ModelsDir.Replace('\', '/')
+    $cache = $CacheDir.Replace('\', '/')
+    foreach ($g in Get-ChildItem (Join-Path $PSScriptRoot 'graphs') -Directory) {
+        $dir = Join-Path $ServablesDir $g.Name
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $txt = (Get-Content (Join-Path $g.FullName 'graph.pbtxt') -Raw).Replace('{{MODELS}}', $models).Replace('{{CACHE}}', $cache)
+        [IO.File]::WriteAllText((Join-Path $dir 'graph.pbtxt'), $txt)
+    }
+}
+
+function Write-Configs {
+    $mapas = [ordered]@{
+        'config_main.json'    = @{ llm = 'llm'; embed = 'embed'; 'embed-ingest' = 'embed-ingest' }
+        'config_stt.json'     = @{ whisper = 'whisper' }
+        'config_stt_gpu.json' = @{ whisper = 'whisper-gpu' }
+        'config_tts.json'     = @{ kokoro = 'kokoro' }
+    }
+    foreach ($archivo in $mapas.Keys) {
+        $list = foreach ($k in $mapas[$archivo].Keys) {
+            @{ config = @{ name = $k; base_path = (Join-Path $ServablesDir $mapas[$archivo][$k]).Replace('\', '/') } }
+        }
+        $json = @{ model_config_list = @($list) } | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText((Join-Path $ConfigDir $archivo), $json)
+    }
+}
+
+# Instancia propia de una demo (-Instancia): su configuracion, sus grafos, sus registros y sus puertos (main en $Puerto,
+# stt en $Puerto + 1) en instancias\<nombre>. Comparte con las demas el binario, los modelos y la cache de compilacion,
+# y la deja detener sin tocar la de otra demo. La primera vez se arma desde las plantillas.
+function Use-Instancia([string]$Nombre, [int]$Puerto) {
+    if ($Nombre -notmatch '^[a-z0-9_-]{1,32}$') { throw "Nombre de instancia invalido: '$Nombre' (minusculas, numeros, - y _)." }
+    $script:InstanciaActiva = $Nombre
+    $script:ConfigDir = Join-Path $Root "instancias\$Nombre"
+    $script:ServablesDir = Join-Path $ConfigDir 'servables'
+    $script:RunDir = Join-Path $ConfigDir 'run'
+    $script:LogsDir = Join-Path $ConfigDir 'logs'
+    if ($Puerto) {
+        $Versions.processes.main.port = $Puerto
+        $Versions.processes.stt.port = $Puerto + 1
+    }
+    foreach ($d in $ServablesDir, $RunDir, $LogsDir) { New-Item -ItemType Directory -Force $d | Out-Null }
+    if (-not (Test-Path (Join-Path $ConfigDir 'config_main.json'))) {
+        Write-Servables
+        Write-Configs
+        Write-Host "[ovms] Instancia '$Nombre' creada en $ConfigDir"
+    }
+}
 
 function Test-Port([int]$Port) {
     $c = New-Object System.Net.Sockets.TcpClient
@@ -118,9 +170,11 @@ function Stop-OvmsProcess([string]$Name) {
         Stop-Process -Id $sp -Force -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
     }
-    # Sin el .pid, el supervisor vivo relanzaria ovms.exe: tambien se lo busca por su linea de comandos.
+    # Sin el .pid, el supervisor vivo relanzaria ovms.exe: tambien se lo busca por su linea de comandos, solo el de
+    # esta instancia.
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-        Where-Object { $_.CommandLine -match "supervise\.ps1`"? -Name $Name\b" } |
+        Where-Object { $_.CommandLine -match "supervise\.ps1`"? -Name $Name\b" -and $(
+            if ($InstanciaActiva) { $_.CommandLine -match "-Instancia $InstanciaActiva\b" } else { $_.CommandLine -notmatch '-Instancia ' }) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue }
     $port = $Versions.processes.$Name.port
     Get-CimInstance Win32_Process -Filter "Name='ovms.exe'" |
