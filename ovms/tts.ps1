@@ -12,11 +12,11 @@ if ($Stop) {
 if (Test-Port $port) { Write-Host '[tts] Ya esta en marcha.'; exit 0 }
 Assert-NoForeignOvms
 . (Join-Path $OvmsDir 'setupvars.ps1') | Out-Null
-Start-Process -FilePath (Join-Path $OvmsDir 'ovms.exe') -WindowStyle Hidden -ArgumentList @(
+$p = Start-Process -FilePath (Join-Path $OvmsDir 'ovms.exe') -PassThru -WindowStyle Hidden -ArgumentList @(
     '--rest_port', $port, '--rest_bind_address', '127.0.0.1',
     '--config_path', "`"$(Join-Path $Root 'config_tts.json')`"",
     '--log_path', "`"$(Join-Path $LogsDir 'tts.log')`"")
-if (-not (Wait-Servables 'tts' 300)) {
+if (-not (Wait-Servables 'tts' 300 $p)) {
     Write-Host "[tts] Kokoro no quedo disponible. Revisa $LogsDir\tts.log" -ForegroundColor Red
     exit 1
 }

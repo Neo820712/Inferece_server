@@ -77,8 +77,19 @@ function Write-SiCambia([string]$Ruta, [string]$Texto) {
     if ((Test-Path $Ruta) -and [IO.File]::ReadAllText($Ruta) -ceq $Texto) { return $false }
     $tmp = "$Ruta.tmp"
     [IO.File]::WriteAllText($tmp, $Texto)
-    if (Test-Path $Ruta) { [IO.File]::Replace($tmp, $Ruta, [NullString]::Value) } else { [IO.File]::Move($tmp, $Ruta) }
+    if (Test-Path $Ruta) { Invoke-Reemplazo $tmp $Ruta ([NullString]::Value) } else { [IO.File]::Move($tmp, $Ruta) }
     return $true
+}
+
+# [IO.File]::Replace con 3 reintentos de 1 s: un antivirus o un indexador puede tener el archivo abierto un momento.
+# Sin $Respaldo no deja copia (un [string] vacio aca adentro es [NullString] para .NET).
+function Invoke-Reemplazo([string]$Origen, [string]$Destino, [string]$Respaldo) {
+    if (-not $Respaldo) { $Respaldo = [NullString]::Value }
+    for ($i = 1; ; $i++) {
+        try { [IO.File]::Replace($Origen, $Destino, $Respaldo); return }
+        catch { if ($i -ge 3) { throw "No se pudo reemplazar $Destino ($($_.Exception.InnerException.Message))" } }
+        Start-Sleep -Seconds 1
+    }
 }
 
 function Save-Instancia($Valores) {
@@ -149,15 +160,21 @@ function Use-Instancia([string]$Nombre, [int]$Puerto) {
 function Get-NombreInstancia { if ($InstanciaActiva) { $InstanciaActiva } else { 'por defecto' } }
 
 # Candado de la instancia activa: un solo run, stop o cambio de modelo a la vez. Lo suelta Unlock-Instancia o el fin
-# del proceso. Ocupado: sale con 3.
-function Lock-Instancia {
+# del proceso. Enter-Candado devuelve si lo tomo; Lock-Instancia sale con 3 si esta ocupado.
+function Enter-Candado {
     New-Item -ItemType Directory -Force $RunDir | Out-Null
     try {
         $script:CandadoInstancia = [IO.File]::Open((Join-Path $RunDir 'instancia.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    } catch {
-        Write-Host "[ovms] La instancia $(Get-NombreInstancia) esta ocupada por otra operacion." -ForegroundColor Red
-        exit 3
-    }
+        return $true
+    } catch { return $false }
+}
+
+function Write-Ocupada {
+    Write-Host "[ovms] La instancia $(Get-NombreInstancia) esta ocupada por otra operacion." -ForegroundColor Red
+}
+
+function Lock-Instancia {
+    if (-not (Enter-Candado)) { Write-Ocupada; exit 3 }
 }
 
 function Unlock-Instancia {
@@ -168,7 +185,9 @@ function Unlock-Instancia {
 function Test-Supervisor([string]$Name) {
     $pidFile = Join-Path $RunDir "$Name.supervisor.pid"
     if (-not (Test-Path $pidFile)) { return $false }
-    $p = Get-Process -Id ([int](Get-Content $pidFile -TotalCount 1)) -ErrorAction SilentlyContinue
+    $id = [int](Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue)
+    if (-not $id) { return $false }
+    $p = Get-Process -Id $id -ErrorAction SilentlyContinue
     return [bool]($p -and $p.ProcessName -eq 'powershell')
 }
 
@@ -207,8 +226,9 @@ function Test-ModeloCompleto([string]$Dir) {
 
 # Deja un modelo de versions.json entero en $ModelsDir: copiado de -ModelsFrom o bajado con ovms --pull (requiere
 # setupvars.ps1 cargado). Un pull cortado lo reanuda OVMS por su marca .lfswip; lo que quedo a medias por otro medio
-# OVMS lo daria por bajado ("Path already exists"), asi que se borra antes.
-function Install-Modelo($Modelo, [string]$ModelsFrom) {
+# OVMS lo daria por bajado ("Path already exists"), asi que se borra antes. $Cancelar se consulta cada segundo durante
+# la descarga: si devuelve $true, se corta el pull (queda reanudable) y se lanza 'cancelado'.
+function Install-Modelo($Modelo, [string]$ModelsFrom, [scriptblock]$Cancelar) {
     $name = $Modelo.id.Split('/')[1]
     $dest = Join-Path $ModelsDir $name
     if (Test-ModeloCompleto $dest) {
@@ -234,8 +254,17 @@ function Install-Modelo($Modelo, [string]$ModelsFrom) {
         } else {
             Write-Host "[instalar] Descargando $($Modelo.id)..."
         }
-        & ovms --pull --source_model $Modelo.id --model_repository_path (Join-Path $Root 'models') --model_name $name @($Modelo.pull)
-        if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $($Modelo.id)." }
+        $p = Start-Process -FilePath (Join-Path $OvmsDir 'ovms.exe') -NoNewWindow -PassThru -ArgumentList (
+            "--pull --source_model $($Modelo.id) --model_repository_path `"$(Join-Path $Root 'models')`" " +
+            "--model_name $name $(@($Modelo.pull) -join ' ')")
+        $null = $p.Handle
+        while (-not $p.WaitForExit(1000)) {
+            if ($Cancelar -and (& $Cancelar)) {
+                & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
+                throw 'cancelado'
+            }
+        }
+        if ($p.ExitCode -ne 0) { throw "No se pudo descargar $($Modelo.id) (ovms --pull $($p.ExitCode))." }
     }
     if (-not (Test-ModeloCompleto $dest)) { throw "$name quedo incompleto; volve a ejecutar la instalacion para retomarlo." }
 }
@@ -261,27 +290,61 @@ function Get-ServableStates([int]$Port) {
         $r = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/v1/config" -TimeoutSec 3
     } catch { return $null }
     $out = @{}
-    foreach ($p in $r.PSObject.Properties) { $out[$p.Name] = $p.Value.model_version_status[0].state }
+    foreach ($p in $r.PSObject.Properties) { $out[$p.Name] = $p.Value.model_version_status[0] }
     return $out
 }
 
-# Espera a que los servables del proceso queden AVAILABLE. Devuelve $true o $false. Con $Proceso (un ovms.exe lanzado
-# sin supervisor), $false en cuanto ese proceso termina.
-function Wait-Servables([string]$Name, [int]$TimeoutSec, $Proceso) {
+# Espera a que los servables del proceso queden AVAILABLE. Devuelve $true, o $false al tope o antes si no van a
+# quedar:
+# - un servable en LOADING con FAILED_PRECONDITION (OVMS 2026.4.1 con un modelo que no se puede leer);
+# - con $Proceso (un ovms.exe lanzado sin supervisor), ese proceso termino;
+# - sin $Proceso, el supervisor no esta vivo: se rindio (con un dispositivo inexistente ovms.exe termina en unos 5 s
+#   sin dejar el servable en error, y el supervisor borra su .pid tras 3 caidas) o no arranco en 30 s.
+# $Paso, si se pasa, se llama en cada vuelta con los segundos transcurridos; si devuelve $true, se deja de esperar.
+function Wait-Servables([string]$Name, [int]$TimeoutSec, $Proceso, [scriptblock]$Paso) {
     $proc = $Versions.processes.$Name
     $t = Get-Date
-    while (((Get-Date) - $t).TotalSeconds -lt $TimeoutSec) {
-        if ($Proceso -and $Proceso.HasExited) { Write-Host "`n[ovms] ${Name}: el proceso termino."; return $false }
+    $visto = $false
+    while (($seg = ((Get-Date) - $t).TotalSeconds) -lt $TimeoutSec) {
+        if ($Paso -and (& $Paso $seg)) { Write-Host ''; return $false }
         $s = Get-ServableStates $proc.port
         if ($s) {
-            $ok = @($proc.servables | Where-Object { $s[$_] -eq 'AVAILABLE' }).Count
-            Write-Host ("`r[ovms] {0}: {1}/{2} servables listos ({3:N0} s)   " -f $Name, $ok, $proc.servables.Count, ((Get-Date) - $t).TotalSeconds) -NoNewline
+            $roto = @($proc.servables | Where-Object { $s[$_] -and $s[$_].status.error_code -eq 'FAILED_PRECONDITION' })
+            if ($roto.Count) { Write-Host "`n[ovms] ${Name}: $($roto -join ', ') no se pudo cargar (FAILED_PRECONDITION)."; return $false }
+            $ok = @($proc.servables | Where-Object { $s[$_] -and $s[$_].state -eq 'AVAILABLE' }).Count
+            Write-Host ("`r[ovms] {0}: {1}/{2} servables listos ({3:N0} s)   " -f $Name, $ok, $proc.servables.Count, $seg) -NoNewline
             if ($ok -eq $proc.servables.Count) { Write-Host ''; return $true }
+        }
+        if ($Proceso) {
+            if ($Proceso.HasExited) { Write-Host "`n[ovms] ${Name}: el proceso termino."; return $false }
+        } elseif (Test-Supervisor $Name) {
+            $visto = $true
+        } elseif ($visto -or $seg -ge 30) {
+            Write-Host "`n[ovms] ${Name}: el supervisor $(if ($visto) { 'se rindio' } else { 'no arranco' })."
+            return $false
         }
         Start-Sleep -Seconds 2
     }
     Write-Host ''
     return $false
+}
+
+# Deshace un cambio de modelo que no termino (marca run\cambio de modelo.ps1): instancia.json vuelve al anterior (o se
+# borra si no habia), se detiene main y se regeneran los servables. Lo usan modelo.ps1 al fallar y run.ps1 cuando
+# encuentra la marca de un cambio cortado. No relanza main.
+function Restore-Cambio {
+    $marca = Join-Path $RunDir 'cambio'
+    $ruta = Join-Path $ConfigDir 'instancia.json'
+    $primera = $false
+    try { $primera = [bool]([IO.File]::ReadAllText($marca) | ConvertFrom-Json).primera } catch {}
+    if ($primera) { Remove-Item $ruta -Force -ErrorAction SilentlyContinue }
+    elseif (Test-Path "$ruta.anterior") { Invoke-Reemplazo "$ruta.anterior" $ruta '' }
+    Stop-OvmsProcess main
+    for ($i = 0; $i -lt 10 -and (Test-Port $Versions.processes.main.port); $i++) { Start-Sleep -Seconds 1 }
+    $leida = Read-Instancia
+    if ($leida.Estado -eq 'corrupto') { Move-InstanciaCorrupta $leida.Motivo }
+    Update-Servables $leida.Valores
+    Remove-Item $marca -Force -ErrorAction SilentlyContinue
 }
 
 function Stop-OvmsProcess([string]$Name) {

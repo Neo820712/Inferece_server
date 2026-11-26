@@ -96,6 +96,9 @@ if (-not $SkipWarmup) {
         }
         $port = $Versions.processes.$n.port
         Write-Host "[instalar] Compilando cache de '$n' en el puerto $port (puede tardar varios minutos)..."
+        if ($n -eq 'main') {
+            Write-Host "[instalar] Se compila para '$((Read-Instancia).Valores.device)' (en una workstation, GPU es la integrada); una instancia en otra GPU compila la suya en su primer arranque."
+        }
         $p = Start-Process -FilePath (Join-Path $OvmsDir 'ovms.exe') -PassThru -WindowStyle Hidden -ArgumentList @(
             '--rest_port', $port, '--rest_bind_address', '127.0.0.1',
             '--config_path', "`"$(Join-Path $Root "config_$n.json")`"",

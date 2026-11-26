@@ -23,7 +23,15 @@ if ($Instancia) {
     if (-not $Puerto) { Write-Host '[ovms] -Instancia necesita -Puerto.' -ForegroundColor Red; exit 1 }
     Use-Instancia $Instancia $Puerto
 }
-if (-not $SinCandado) { Lock-Instancia }
+if (-not $SinCandado) {
+    Lock-Instancia
+    # Con el candado tomado, una marca de cambio de modelo es de un modelo.ps1 que ya no corre (lo mataron a mitad).
+    $marca = Join-Path $RunDir 'cambio'
+    if (Test-Path $marca) {
+        Write-Host '[ovms] Un cambio de modelo quedo a medias: se vuelve al modelo anterior.' -ForegroundColor Yellow
+        Restore-Cambio
+    }
+}
 Assert-NoForeignOvms
 $propios = $Versions.processes.main.port, $Versions.processes.stt.port
 $otras = @(Get-CimInstance Win32_Process -Filter "Name='ovms.exe'" |
