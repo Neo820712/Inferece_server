@@ -51,9 +51,15 @@ $script:cancelado = $false
 $cancelar = { if (Test-Path (Join-Path $RunDir 'cancelar')) { $script:cancelado = $true }; $script:cancelado }
 
 try { Use-Instancia $Instancia $Puerto } catch { Say "[modelo] error: $_"; Exit-Modelo 2 }
-if ($Registro) {
+$log = Join-Path $LogsDir 'modelo.log'
+
+# El candado antes que nada: con otra operacion en curso no se toca su registro. Con -Desacoplado lo toma primero el
+# que llama (para validar y avisar 3 enseguida) y despues el relanzado, que empieza el registro con su PID.
+if (-not (Enter-Candado)) { Write-Ocupada; Say "[modelo] error: la instancia $Instancia esta ocupada"; Exit-Modelo 3 }
+if ($Registro -or $Desacoplado) {
     New-Item -ItemType Directory -Force $LogsDir | Out-Null
-    $registroModelo = Join-Path $LogsDir 'modelo.log'
+    Set-Content -Path $log -Value "[modelo] inicio (PID $PID)" -Encoding UTF8
+    $registroModelo = $log
 }
 
 # Valores nuevos: los de la instancia con el modelo, sus parsers y su plugin_config.
@@ -78,19 +84,43 @@ if ($Desacoplado) {
         if ($PSBoundParameters.ContainsKey($k)) { $comando += " -$k '$($PSBoundParameters[$k])'" }
     }
     if ($SoloBajar) { $comando += ' -SoloBajar' }
-    New-Item -ItemType Directory -Force $LogsDir | Out-Null
-    Set-Content -Path (Join-Path $LogsDir 'modelo.log') -Value $null
     $cifrado = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($comando))
     $inicio = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $cifrado"
         ProcessStartupInformation = $inicio }
     if ($r.ReturnValue -ne 0) { Say "[modelo] error: no se pudo relanzar (Win32_Process.Create $($r.ReturnValue))"; Exit-Modelo 1 }
-    Write-Host "[modelo] desacoplado en el PID $($r.ProcessId); la salida va a $(Join-Path $LogsDir 'modelo.log')"
-    exit 0
+    $registroModelo = $null
+    Unlock-Instancia
+    # Vuelve cuando el relanzado tomo el candado (su primera linea en el registro) o termino sin tomarlo.
+    $hijo = Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue
+    if ($hijo) { $null = $hijo.Handle }
+    $t = Get-Date
+    while ($true) {
+        $primera = $null
+        try {
+            $f = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $primera = (New-Object IO.StreamReader($f)).ReadLine() } finally { $f.Dispose() }
+        } catch {}
+        if ($primera -eq "[modelo] inicio (PID $($r.ProcessId))") {
+            Write-Host "[modelo] desacoplado en el PID $($r.ProcessId); la salida va a $log"
+            exit 0
+        }
+        if (-not $hijo -or $hijo.HasExited) {
+            $c = if ($hijo -and $null -ne $hijo.ExitCode) { $hijo.ExitCode } else { 1 }
+            Write-Host "[modelo] error: el proceso relanzado termino sin empezar$(if ($c -eq 3) { ': la instancia esta ocupada' })"
+            Write-Host "[modelo] fin $c"
+            exit $c
+        }
+        if (((Get-Date) - $t).TotalSeconds -ge 30) {
+            Write-Host "[modelo] error: el proceso relanzado (PID $($r.ProcessId)) no empezo en 30 s"
+            Write-Host '[modelo] fin 1'
+            exit 1
+        }
+        Start-Sleep -Milliseconds 200
+    }
 }
 
-if (-not (Enter-Candado)) { Write-Ocupada; Say "[modelo] error: la instancia $Instancia esta ocupada"; Exit-Modelo 3 }
 Remove-Item (Join-Path $RunDir 'cancelar') -Force -ErrorAction SilentlyContinue
 $t0 = Get-Date
 $marca = Join-Path $RunDir 'cambio'
@@ -162,9 +192,11 @@ Say "[modelo] error: $fallo"
 Say '[modelo] volviendo al modelo anterior'
 try {
     Restore-Cambio
-    if ($fallo -ne 'cancelado') {
-        if ((Invoke-Ovms 'run.ps1' @('-Detach')) -ne 0 -or -not (Wait-Servables main 900)) {
-            Say "[modelo] error: el modelo anterior no quedo disponible (ver $LogsDir\main.log)"
+    if (-not (& $cancelar)) {
+        $pasoVuelta = { param($seg) & $cancelar }
+        if ((Invoke-Ovms 'run.ps1' @('-Detach')) -ne 0 -or -not (Wait-Servables main 900 $null $pasoVuelta)) {
+            if ($script:cancelado) { Say '[modelo] cancelado durante la vuelta: el anterior queda restaurado y main se detiene' }
+            else { Say "[modelo] error: el modelo anterior no quedo disponible (ver $LogsDir\main.log)" }
         } else {
             Say "[modelo] anterior listo en $([int]((Get-Date) - $tv).TotalSeconds) s"
         }

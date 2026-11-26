@@ -168,11 +168,14 @@ servable con `FAILED_PRECONDITION` (un modelo que no se puede leer) o si el supe
 inexistente: `ovms.exe` termina sin error en su log). Si el proceso muere a mitad, queda la marca `run\cambio` y el
 proximo `run.bat` de la instancia vuelve al anterior antes de lanzar. `stop.bat` durante un cambio le pide cancelar
 (`run\cancelar`), espera hasta 60 s a que vuelva al anterior y despues detiene; durante la descarga, la corta (queda
-reanudable).
+reanudable), y durante la vuelta al anterior deja de esperar su carga. Si a los 60 s el cambio no solto la instancia,
+`stop.bat` termina ese `modelo.ps1` (solo uno de la misma instancia), vuelve al anterior y detiene.
 
 `-Desacoplado` se relanza por WMI, fuera del arbol de procesos de quien lo llama (un lanzador que se cierra no lo
 mata), con la instalacion como `-Raiz` (respeta un `LOCALAPPDATA` redirigido) y escribe su salida en
-`instancias\<nombre>\logs\modelo.log`; la llamada vuelve enseguida con el PID. Un JSON en la linea de comandos de
+`instancias\<nombre>\logs\modelo.log`. La llamada toma antes el candado: con la instancia ocupada sale con 3 sin tocar el
+registro de la operacion en curso; un error de los datos sale con 2 y queda en el registro (`[modelo] fin 2`). Si no,
+vuelve cuando el proceso relanzado tomo el candado y empezo el registro (`[modelo] inicio (PID n)`), con su PID. Un JSON en la linea de comandos de
 PowerShell 5.1 pierde sus comillas: escapar como `'{\"CACHE_DIR\":\"{{CACHE}}\"}'`.
 
 `versions.json` lleva `api`: la version de esta interfaz de scripts que exigen las demos (hoy 2).
