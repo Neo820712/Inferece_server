@@ -30,7 +30,8 @@ $registroModelo = $null
 
 function Say([string]$Texto) {
     Write-Host $Texto
-    if ($registroModelo) { Add-Content -Path $registroModelo -Value $Texto -Encoding UTF8 }
+    # AppendAllText y no Add-Content: Add-Content falla si otro proceso esta leyendo el registro con Get-Content.
+    if ($registroModelo) { [IO.File]::AppendAllText($registroModelo, "$Texto`r`n", [Text.Encoding]::UTF8) }
 }
 
 function Exit-Modelo([int]$Codigo) {
@@ -54,11 +55,16 @@ try { Use-Instancia $Instancia $Puerto } catch { Say "[modelo] error: $_"; Exit-
 $log = Join-Path $LogsDir 'modelo.log'
 
 # El candado antes que nada: con otra operacion en curso no se toca su registro. Con -Desacoplado lo toma primero el
-# que llama (para validar y avisar 3 enseguida) y despues el relanzado, que empieza el registro con su PID.
-if (-not (Enter-Candado)) { Write-Ocupada; Say "[modelo] error: la instancia $Instancia esta ocupada"; Exit-Modelo 3 }
+# que llama (para validar y avisar 3 enseguida) y despues el relanzado, que empieza el registro con su PID. El
+# relanzado espera hasta 5 s a que el que llama lo suelte.
+$tomado = Enter-Candado
+for ($t = Get-Date; $Registro -and -not $tomado -and ((Get-Date) - $t).TotalSeconds -lt 5; $tomado = Enter-Candado) {
+    Start-Sleep -Milliseconds 100
+}
+if (-not $tomado) { Write-Ocupada; Say "[modelo] error: la instancia $Instancia esta ocupada"; Exit-Modelo 3 }
 if ($Registro -or $Desacoplado) {
     New-Item -ItemType Directory -Force $LogsDir | Out-Null
-    Set-Content -Path $log -Value "[modelo] inicio (PID $PID)" -Encoding UTF8
+    [IO.File]::WriteAllText($log, "[modelo] inicio (PID $PID)`r`n", [Text.Encoding]::UTF8)
     $registroModelo = $log
 }
 
@@ -90,11 +96,13 @@ if ($Desacoplado) {
         CommandLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $cifrado"
         ProcessStartupInformation = $inicio }
     if ($r.ReturnValue -ne 0) { Say "[modelo] error: no se pudo relanzar (Win32_Process.Create $($r.ReturnValue))"; Exit-Modelo 1 }
+    # El handle del relanzado antes de soltar el candado: mientras no lo suelte, el relanzado no puede terminar con 3 y
+    # su codigo de salida queda a mano aunque termine enseguida.
+    $hijo = Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue
+    if ($hijo) { $null = $hijo.Handle }
     $registroModelo = $null
     Unlock-Instancia
     # Vuelve cuando el relanzado tomo el candado (su primera linea en el registro) o termino sin tomarlo.
-    $hijo = Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue
-    if ($hijo) { $null = $hijo.Handle }
     $t = Get-Date
     while ($true) {
         $primera = $null
