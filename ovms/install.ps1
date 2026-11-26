@@ -70,7 +70,10 @@ foreach ($m in $Versions.models) { Install-Modelo $m $ModelsFrom }
 
 # 3. Servables de la instancia por defecto, generados desde las plantillas con los valores de instancia.json. Con la
 # instancia en marcha no se escribe nada: OVMS relee sus archivos cuando cambian.
-if (Test-InstanciaViva) {
+# Con el candado de la instancia: un run.ps1 o stop.ps1 a la vez no la encuentra a medio escribir.
+if (-not (Enter-Candado)) {
+    Write-Host '[instalar] La instancia por defecto esta ocupada por otra operacion: sus servables se actualizan al reiniciarla.' -ForegroundColor Yellow
+} elseif (Test-InstanciaViva) {
     Write-Host '[instalar] La instancia por defecto esta en marcha: sus servables se actualizan al reiniciarla.' -ForegroundColor Yellow
 } else {
     $leida = Read-Instancia
@@ -78,6 +81,7 @@ if (Test-InstanciaViva) {
     Update-Servables $leida.Valores
     Write-Host '[instalar] Servables y configuracion al dia.'
 }
+Unlock-Instancia
 
 # 4. Primer arranque: compila las caches (la de NPU tarda varios minutos, una sola vez) con la configuracion de la
 # instancia por defecto, en los puertos de la compilacion. Wait-Servables lee el puerto de $Versions.
